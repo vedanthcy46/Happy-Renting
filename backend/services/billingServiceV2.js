@@ -258,6 +258,18 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
 
     for (const [ownerId, data] of ownerSummaryMap.entries()) {
       if (data.count > 0) {
+        // Push: drafts must be published by the owner before tenants can see/pay them.
+        notificationService.sendPushNotification({
+          userId: data.owner._id || data.owner,
+          i18nKey: 'bill.draftsReady.title',
+          i18nBodyKey: 'bill.draftsReady.body',
+          i18nVars: { count: data.count, month: targetMonthLabel },
+          type: 'billing',
+          data: { month: targetMonthLabel, draftCount: data.count },
+        }).catch((err) => {
+          logger.error(`[BILLING SUMMARY ERROR] Failed to push draft-bills notice to owner ${ownerId}: ${err.message}`);
+        });
+
         await emailService.sendOwnerBillingSummaryEmail(data.owner, data.count, targetMonthLabel).catch((err) => {
           logger.error(`[BILLING SUMMARY ERROR] Failed to send email to owner ${ownerId}: ${err.message}`);
         });

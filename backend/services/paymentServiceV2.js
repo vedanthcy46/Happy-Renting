@@ -396,6 +396,41 @@ const addPaymentTransaction = async (params, caller) => {
     logger.error(`[EMAIL] Failed to send transaction/proof notification: ${emailErr.message}`);
   }
 
+  // Push notifications for a payment that was credited immediately (cash/UPI recorded by the
+  // owner, or an online gateway payment). Tenant-uploaded proofs are handled above ('verifying').
+  const RECEIPT_TYPES = ['cash', 'upi', 'bank_transfer', 'cheque', 'gateway'];
+  if (resolvedStatus === 'completed' && amount > 0 && RECEIPT_TYPES.includes(resolvedTxnType)) {
+    try {
+      const populated = await rentRecord.populate('userId ownerId');
+      const vars = { amount, month: rentRecord.month };
+
+      if (populated.userId) {
+        notificationService.sendPushNotification({
+          userId: populated.userId._id,
+          i18nKey: 'payment.received.title',
+          i18nBodyKey: 'payment.received.tenantBody',
+          i18nVars: vars,
+          type: 'payment_received',
+          data: { rentRecordId: rentRecord._id, transactionId: transaction._id, month: rentRecord.month },
+        }).catch(err => logger.error(`[Push] Payment receipt (tenant) failed: ${err.message}`));
+      }
+
+      // The owner already knows about payments they recorded themselves.
+      if (populated.ownerId && caller.role !== 'owner') {
+        notificationService.sendPushNotification({
+          userId: populated.ownerId._id,
+          i18nKey: 'payment.received.title',
+          i18nBodyKey: 'payment.received.ownerBody',
+          i18nVars: { ...vars, tenant: populated.userId?.name || 'Tenant' },
+          type: 'payment_received',
+          data: { transactionId: transaction._id, month: rentRecord.month },
+        }).catch(err => logger.error(`[Push] Payment receipt (owner) failed: ${err.message}`));
+      }
+    } catch (pushErr) {
+      logger.error(`[Push] Failed to send payment receipt notifications: ${pushErr.message}`);
+    }
+  }
+
   return transaction;
 };
 
