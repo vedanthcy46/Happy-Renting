@@ -14,6 +14,7 @@
 const logger            = require('../config/logger');
 const NotificationService = require('./notificationService');
 const MonthlyRentRecord = require('../models/MonthlyRentRecord');
+const { istDayNumber, startOfNextISTDay } = require('../utils/billingCalculationService');
 
 function monthKey(date) {
   const d = date || new Date();
@@ -21,7 +22,7 @@ function monthKey(date) {
 }
 
 /**
- * Send rent reminders to tenants with pending or overdue rent.
+ * Send rent reminders to tenants whose rent is due today or overdue.
  * Uses the existing push/notification service so reminders appear in-app AND
  * as push notifications.
  * @param {object} [opts]
@@ -30,13 +31,15 @@ function monthKey(date) {
  */
 async function sendRentReminders(opts) {
   opts = opts || {};
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const now = new Date();
+  const todayDay = istDayNumber(now);
 
-  // Match all records with pending/partial/overdue rent
+  // Only rent that is due today or already past its due date. Bills that are not
+  // due yet are not nagged daily; the 01:00 cron sends the one "due tomorrow" notice.
   const filter = {
     status: { $in: ['pending', 'partial', 'overdue'] },
-    remainingAmount: { $gt: 0 }
+    remainingAmount: { $gt: 0 },
+    dueDate: { $lt: startOfNextISTDay(now) }
   };
   if (opts.month) filter.month = opts.month;
   if (opts.ownerId) filter.ownerId = opts.ownerId;
@@ -51,11 +54,7 @@ async function sendRentReminders(opts) {
     if (!tenantUser) continue;
 
     // Do not spam: skip if reminder was already sent today
-    if (r.reminderSentAt) {
-      const lastSent = new Date(r.reminderSentAt);
-      lastSent.setHours(0, 0, 0, 0);
-      if (lastSent.getTime() === today.getTime()) continue;
-    }
+    if (r.reminderSentAt && istDayNumber(r.reminderSentAt) === todayDay) continue;
 
     try {
       const targetUserId = tenantUser._id || tenantUser;

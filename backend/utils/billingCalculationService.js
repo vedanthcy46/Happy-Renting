@@ -25,6 +25,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const istDayNumber = (date) => Math.floor((new Date(date).getTime() + IST_OFFSET_MS) / DAY_MS);
 
 /**
+ * Instant at which the next IST calendar day starts (i.e. the end of today in IST).
+ */
+const startOfNextISTDay = (now = new Date()) => new Date((istDayNumber(now) + 1) * DAY_MS - IST_OFFSET_MS);
+
+/**
  * The current billing month ('YYYY-MM') in IST.
  */
 const getCurrentBillingMonth = (now = new Date()) => {
@@ -156,6 +161,7 @@ const calculateFinalSettlement = (totalPaid, proratedRent) => {
 module.exports = {
   getDaysInMonth,
   istDayNumber,
+  startOfNextISTDay,
   getCurrentBillingMonth,
   getISTDateString,
   daysPastDue,

@@ -133,8 +133,9 @@ const ensureMonthlyRentRecord = async (tenantId, month, totalRent, options = {})
       if (tenant.userId && !options.suppressNotifications) {
         notificationService.sendPushNotification({
           userId: tenant.userId,
-          title: 'New Rent Bill Generated 📄',
-          message: `Your rent bill for ${month} has been generated.`,
+          i18nKey: 'bill.generated.title',
+          i18nBodyKey: 'bill.generated.body',
+          i18nVars: { amount: finalRent, month },
           type: 'bill_generated',
           data: { rentRecordId: rentRecord._id, month }
         }).catch(err => logger.error(`[Push] Failed to send bill generation push: ${err.message}`));
@@ -374,8 +375,9 @@ const addPaymentTransaction = async (params, caller) => {
 
       notificationService.sendPushNotification({
         userId: populated.ownerId._id,
-        title: 'Payment Proof Uploaded',
-        body: `${populated.userId.name} uploaded a payment proof of ₹${transaction.amount}.`,
+        i18nKey: 'payment.proof.title',
+        i18nBodyKey: 'payment.proof.body',
+        i18nVars: { tenant: populated.userId.name, amount: transaction.amount },
         type: 'payment_proof_uploaded',
         data: { transactionId: transaction._id }
       }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -1081,8 +1083,9 @@ const verifyTransaction = async (transactionId, caller) => {
         // Mobile Push Notification
         await notificationService.sendPushNotification({
           userId: populated.userId._id,
-          title: 'Payment Verified ✅',
-          body: `Your manual payment of ₹${transaction.amount} has been verified by the owner.`,
+          i18nKey: 'payment.verified.pushTitle',
+          i18nBodyKey: 'payment.verified.body',
+          i18nVars: { amount: transaction.amount },
           type: 'payment_verified',
           data: { transactionId: transaction._id }
         }).catch(err => logger.error(`[Push] Failed to send push: ${err.message}`));
@@ -1154,8 +1157,9 @@ const rejectTransaction = async (transactionId, reason, caller) => {
         // Mobile Push Notification
         await notificationService.sendPushNotification({
           userId: populated.userId._id,
-          title: 'Payment Rejected ❌',
-          body: `Your manual payment of ₹${transaction.amount} was rejected. Reason: ${reason || 'Not specified'}`,
+          i18nKey: 'payment.rejected.title',
+          i18nBodyKey: 'payment.rejected.body',
+          i18nVars: { amount: transaction.amount, reason: reason || 'Not specified' },
           type: 'payment_rejected',
           data: { transactionId: transaction._id }
         }).catch(err => logger.error(`[Push] Failed to send push: ${err.message}`));
@@ -1299,8 +1303,9 @@ const waiveCharge = async (rentRecordId, params, caller) => {
 
     notificationService.sendPushNotification({
       userId: populated.userId._id,
-      title: 'Charge Waived',
-      body: `₹${amountToWaive} of your ${formatMonth(rentRecord.month)} rent has been waived by the owner.`,
+      i18nKey: 'charge.waived.title',
+      i18nBodyKey: 'charge.waived.body',
+      i18nVars: { amount: amountToWaive, month: formatMonth(rentRecord.month) },
       type: 'charge_waived',
       data: { rentRecordId: rentRecord._id }
     }).catch(err => logger.error(`[Push] Failed: ${err.message}`));

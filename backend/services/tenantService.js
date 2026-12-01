@@ -462,8 +462,8 @@ const moveOut = async (tenantId, { exitDate, notes }, callerRole, callerId) => {
 
   notificationService.sendPushNotification({
     userId: updatedTenant.userId,
-    title: 'Tenancy Ended',
-    body: `You have been moved out from your room.`,
+    i18nKey: 'tenancy.ended.title',
+    i18nBodyKey: 'tenancy.ended.body',
     type: 'tenant_move_out',
     data: { tenantId: updatedTenant._id }
   }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
