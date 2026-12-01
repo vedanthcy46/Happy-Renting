@@ -19,6 +19,7 @@ const cloudinary = require('../config/cloudinaryConfig');
 const logger = require('../config/logger');
 const emailService = require('./emailService');
 const notificationService = require('./notificationService');
+const { getCurrentBillingMonth, daysPastDue, istDayNumber } = require('../utils/billingCalculationService');
 
 /**
  * ensureMonthlyBillDraft(tenant, month, rentRecord)
@@ -84,11 +85,11 @@ const ensureMonthlyBillDraft = async (tenant, month) => {
  */
 const generateMonthlyBills = async (ownerId, tenantId) => {
   try {
-    const utcDate = new Date();
-    const today = new Date(utcDate.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-    const currentMonthStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
-    
-    logger.info(`[CRON-V2] IST Date: ${today.toISOString()}`);
+    // Bills are generated on the 1st for the CURRENT month (IST), due on the 5th.
+    const currentMonthStr = getCurrentBillingMonth();
+    const [currentYear, currentMonthNum] = currentMonthStr.split('-').map(Number);
+
+    logger.info(`[CRON-V2] Generating bills up to billing month ${currentMonthStr} (IST)`);
     const billingResults = { created: 0, skipped: 0, errors: 0 };
 
     // Query stays that are billable (exclude deleted / deletion-requested)
@@ -140,14 +141,9 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
           continue;
         }
 
-        let endYear = today.getFullYear();
-        let endMonthIndex = today.getMonth() - 1; // Default: Postpaid billing (generate previous month's bill in current month)
-        
-        // Handle year wrap-around for January
-        if (endMonthIndex < 0) {
-          endMonthIndex = 11;
-          endYear--;
-        }
+        // Default: bill up to and including the current month (generated on the 1st).
+        let endYear = currentYear;
+        let endMonthIndex = currentMonthNum - 1;
 
         if (['deleted', 'pending_deletion', 'deletion_requested'].includes(tenant.status)) {
           logger.info(`[BILLING SKIPPED] Tenant ${tenant._id} has status ${tenant.status}`);
@@ -258,10 +254,7 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
     }
 
     // Send consolidated owner summary emails
-    const targetMonthIndex = today.getMonth() - 1;
-    const targetYear = targetMonthIndex < 0 ? today.getFullYear() - 1 : today.getFullYear();
-    const normMonth = targetMonthIndex < 0 ? 11 : targetMonthIndex;
-    const targetMonthLabel = `${targetYear}-${String(normMonth + 1).padStart(2, '0')}`;
+    const targetMonthLabel = currentMonthStr;
 
     for (const [ownerId, data] of ownerSummaryMap.entries()) {
       if (data.count > 0) {
@@ -292,8 +285,10 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
  */
 const updateOverduePayments = async (ownerId, forceReminders = false, tenantId) => {
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // All day math below is done on IST calendar days (see billingCalculationService)
+    // so the 01:00 IST cron behaves the same on a UTC server.
+    const now = new Date();
+    const todayDay = istDayNumber(now);
 
     const query = {
       status: { $in: ['pending', 'partial', 'overdue'] },
@@ -314,27 +309,19 @@ const updateOverduePayments = async (ownerId, forceReminders = false, tenantId) 
       if (!record.dueDate) continue;
 
       const dueDate = new Date(record.dueDate);
-      dueDate.setHours(0, 0, 0, 0);
 
-      // Guard: skip bills created on the same business day so a newly generated
-      // bill is not marked overdue during the very same cron run. Uses the local
-      // business day (matches `today`) instead of UTC via toISOString().
-      const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-      const createdLocalStr = record.createdAt
-        ? `${record.createdAt.getFullYear()}-${String(record.createdAt.getMonth() + 1).padStart(2, '0')}-${String(record.createdAt.getDate()).padStart(2, '0')}`
-        : null;
-      if (createdLocalStr === todayStr) {
+      // Guard: skip bills created on the same IST day so a newly published
+      // bill is not marked overdue during the very same cron run.
+      if (record.createdAt && istDayNumber(record.createdAt) === todayDay) {
         logger.info(`[OVERDUE DEBUG] Skipping overdue processing for newly generated bill ${record._id}`);
         continue;
       }
 
-      // Signed difference: negative when the due date is still in the future,
-      // zero on the due date, positive once truly overdue. The old code clamped
-      // future dates to 0, which wrongly treated them as "due today".
-      const diffTime = today.getTime() - dueDate.getTime();
-      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+      // Signed IST-day difference: negative before the due day, 0 on the due day
+      // (e.g. the 5th - still payable), positive once it has passed (from the 6th).
+      const diffDays = daysPastDue(dueDate, now);
 
-      logger.info(`[OVERDUE DEBUG] currentDate=${today.toISOString()} dueDate=${dueDate.toISOString()} billMonth=${record.month} generatedAt=${record.createdAt ? record.createdAt.toISOString() : 'Unknown'} diffDays=${diffDays}`);
+      logger.info(`[OVERDUE DEBUG] now=${now.toISOString()} dueDate=${dueDate.toISOString()} billMonth=${record.month} generatedAt=${record.createdAt ? record.createdAt.toISOString() : 'Unknown'} diffDays=${diffDays}`);
 
       // Mark as overdue if past due date (Only for pending. Partial stays partial)
       if (diffDays > 0 && record.status === 'pending') {
@@ -356,6 +343,11 @@ const updateOverduePayments = async (ownerId, forceReminders = false, tenantId) 
             record.status = 'overdue'; // Update local object for subsequent email logic
             overdueMarked++;
             logger.info(`[OVERDUE UPDATE] record=${record._id} status set to overdue`);
+            // Keep the invoice (MonthlyBill) status in step with the ledger record
+            await MonthlyBill.updateOne(
+              { rentRecordId: record._id, status: 'PENDING' },
+              { $set: { status: 'OVERDUE' } }
+            );
           }
         } catch (updateErr) {
           logger.error(`[BILLING ERROR] Failed to mark record ${record._id} overdue: ${updateErr.message}`);
@@ -369,6 +361,10 @@ const updateOverduePayments = async (ownerId, forceReminders = false, tenantId) 
             { $set: { status: 'partial' } }
           );
           record.status = 'partial';
+          await MonthlyBill.updateOne(
+            { rentRecordId: record._id, status: 'OVERDUE' },
+            { $set: { status: 'PARTIAL' } }
+          );
           logger.info(`[OVERDUE HEALED] record=${record._id} reverted to partial`);
         } catch (healErr) {
           logger.error(`[BILLING HEAL ERROR] ${healErr.message}`);
@@ -377,9 +373,7 @@ const updateOverduePayments = async (ownerId, forceReminders = false, tenantId) 
 
       // Check if we already sent a reminder today
       if (record.reminderSentAt && !forceReminders) {
-        const lastSent = new Date(record.reminderSentAt);
-        lastSent.setHours(0, 0, 0, 0);
-        if (lastSent.getTime() === today.getTime()) continue;
+        if (istDayNumber(record.reminderSentAt) === todayDay) continue;
       }
 
       // Check Cadence rules (Robust milestone-based logic)
@@ -409,12 +403,8 @@ const updateOverduePayments = async (ownerId, forceReminders = false, tenantId) 
           } else {
             // We have sent a reminder before. 
             // We need to check if the last one was for an EARLIER milestone.
-            const lastSent = new Date(record.reminderSentAt);
-            lastSent.setHours(0, 0, 0, 0);
-            
             // Calculate how many days past due it was when we last sent it
-            const lastDiffTime = lastSent.getTime() - dueDate.getTime();
-            const lastDiffDays = Math.floor(lastDiffTime / (1000 * 60 * 60 * 24));
+            const lastDiffDays = daysPastDue(dueDate, record.reminderSentAt);
             
             // What was the highest milestone reached at the time of the last reminder?
             const lastMilestoneReached = [...milestones].reverse().find(m => lastDiffDays >= m);
