@@ -49,7 +49,7 @@ const DICTIONARY = {
     kn: '{{month}} ತಿಂಗಳ ಬಾಡಿಗೆ ₹{{amount}} ಇಂದು ಗಡುವು.',
     hi: '{{month}} का ₹{{amount}} किराया आज देय है।',
     ta: '{{month}} மாத வாடகை ₹{{amount}} இன்று செலுத்த வேண்டும்.',
-    te: '{{month}} నెల అద్దె ₹{{amount}} ಈరోజు చెల్లించాలి.',
+    te: '{{month}} నెల అద్దె ₹{{amount}} ఈరోజు చెల్లించాలి.',
     ml: '{{month}} മാസത്തെ ₹{{amount}} വാടക ഇന്ന് നൽകണം.',
   },
   'reminder.overdue.title': {
@@ -83,6 +83,22 @@ const DICTIONARY = {
     ta: '{{month}} மாத வாடகை ₹{{amount}} இன்னும் நிலுவையில் உள்ளது. தயவுசெய்து விரைவில் செலுத்தவும்.',
     te: '{{month}} నెల అద్దె ₹{{amount}} ఇంకా బాకీ ఉంది. దయచేసి వీలైనంత త్వరగా చెల్లించండి.',
     ml: '{{month}} മാസത്തെ ₹{{amount}} വാടക ഇനിയും ബാക്കിയുണ്ട്. ദയവായി ഉടൻ നൽകുക.',
+  },
+  'bill.generated.title': {
+    en: 'New Rent Bill',
+    kn: 'ಹೊಸ ಬಾಡಿಗೆ ಬಿಲ್',
+    hi: 'नया किराया बिल',
+    ta: 'புதிய வாடகை பில்',
+    te: 'కొత్త అద్దె బిల్లు',
+    ml: 'പുതിയ വാടക ബിൽ',
+  },
+  'bill.generated.body': {
+    en: 'Your bill of ₹{{amount}} for {{month}} is ready.',
+    kn: 'ನಿಮ್ಮ {{month}} ತಿಂಗಳ ₹{{amount}} ಬಿಲ್ ಸಿದ್ಧವಾಗಿದೆ.',
+    hi: 'आपका {{month}} का ₹{{amount}} का बिल तैयार है।',
+    ta: 'உங்கள் {{month}} மாத ₹{{amount}} பில் தயாராக உள்ளது.',
+    te: 'మీ {{month}} నెల ₹{{amount}} బిల్లు సిద్ధంగా ఉంది.',
+    ml: 'നിങ്ങളുടെ {{month}} മാസത്തെ ₹{{amount}} ബിൽ തയ്യാറാണ്.',
   },
   'payment.received.title': {
     en: 'Payment Received',
@@ -190,7 +206,7 @@ const DICTIONARY = {
 function t(key, vars, language) {
   const lang = normalizeLanguage(language);
   const entry = DICTIONARY[key];
-  let str = entry ? entry[lang] : key;
+  let str = entry ? (entry[lang] || entry.en || key) : key;
   if (!vars) return str;
   return str.replace(/\{\{(\w+)\}\}/g, (m, name) => {
     return vars[name] !== undefined ? String(vars[name]) : m;

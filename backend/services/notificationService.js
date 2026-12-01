@@ -83,7 +83,13 @@ const sendExpoPushMessages = async ({ userId, title, body, message, type = 'gene
     }
 
     // 4. Construct messages
-    const urgentTypes = ['payment', 'overdue', 'payment_reminder', 'payment_received'];
+    // Types that go to the high-priority 'alerts' Android channel (rent & payment alerts).
+    // Must match the `type` values actually passed by callers.
+    const urgentTypes = [
+      'payment', 'overdue', 'payment_reminder', 'payment_received',
+      'rent_reminder', 'rent_overdue', 'bill_generated',
+      'payment_verified', 'payment_rejected', 'payment_proof_uploaded',
+    ];
     const channelId = urgentTypes.includes(type) ? 'alerts' : 'default';
 
     const messages = validTokens.map(token => ({
