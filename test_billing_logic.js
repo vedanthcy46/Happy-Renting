@@ -37,8 +37,9 @@ console.assert(settle1.newStatus === 'overpaid', `Expected overpaid, got ${settl
 
 // Test 5: Due Date strictly parsing correctly
 const due = calculateDueDate('2026-06');
-console.assert(due.getFullYear() === 2026, 'Year mismatch');
-console.assert(due.getMonth() === 6, `Month mismatch: ${due.getMonth()} vs 6`); // index 6 is July
-console.assert(due.getDate() === parseInt(process.env.DEFAULT_RENT_DUE_DAY || '5', 10), 'Date mismatch');
+// Bills are generated on the 1st for the same month and due on the 5th of that month.
+console.assert(due.getUTCFullYear() === 2026, 'Year mismatch');
+console.assert(due.getUTCMonth() === 5, `Month mismatch: ${due.getUTCMonth()} vs 5`); // index 5 is June
+console.assert(due.getUTCDate() === parseInt(process.env.DEFAULT_RENT_DUE_DAY || '5', 10), 'Date mismatch');
 
 console.log('All automated billing logic verified.');

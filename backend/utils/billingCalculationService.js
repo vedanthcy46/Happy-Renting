@@ -1,7 +1,5 @@
 'use strict';
 
-const logger = require('../config/logger');
-
 /**
  * billingCalculationService.js
  * ─────────────────────────────────────────────────────────────────────────────
@@ -16,8 +14,41 @@ const getDaysInMonth = (year, monthIndex) => {
   return new Date(year, monthIndex + 1, 0).getDate();
 };
 
+// Business timezone: all billing day boundaries are evaluated in IST so results
+// do not depend on the TZ of the server running the cron (Render is UTC).
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * Calculate standard calendar Due Date (strictly the 5th of the billing month).
+ * Whole-day index (days since epoch) of the IST calendar day containing `date`.
+ */
+const istDayNumber = (date) => Math.floor((new Date(date).getTime() + IST_OFFSET_MS) / DAY_MS);
+
+/**
+ * The current billing month ('YYYY-MM') in IST.
+ */
+const getCurrentBillingMonth = (now = new Date()) => {
+  const ist = new Date(new Date(now).getTime() + IST_OFFSET_MS);
+  return `${ist.getUTCFullYear()}-${String(ist.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+
+/**
+ * Calendar days (IST) that `now` is past `dueDate`.
+ * Negative before the due day, 0 on the due day, positive afterwards.
+ */
+const daysPastDue = (dueDate, now = new Date()) => istDayNumber(now) - istDayNumber(dueDate);
+
+/**
+ * A bill is overdue only once the due day has fully passed (e.g. from the 6th
+ * when the due date is the 5th). On the due day itself it is still payable.
+ */
+const isPastDueDate = (dueDate, now = new Date()) => !!dueDate && daysPastDue(dueDate, now) > 0;
+
+/**
+ * Calculate standard calendar Due Date (the 5th of the billing month).
+ * Bills are generated on the 1st of the month for that same month, so the due
+ * date is always 4 days after generation.
+ * Stored as 12:00 IST so the IST calendar day is the due day on any server TZ.
  * @param {string} monthStr - 'YYYY-MM'
  * @returns {Date} 
  */
@@ -27,7 +58,7 @@ const calculateDueDate = (monthStr) => {
 
   // monthNum is 1-based from the YYYY-MM string, so monthIndex must be monthNum - 1.
   const monthIndex = Math.max(0, monthNum - 1);
-  return new Date(year, monthIndex, defaultDueDay, 12, 0, 0, 0);
+  return new Date(Date.UTC(year, monthIndex, defaultDueDay, 12, 0, 0, 0) - IST_OFFSET_MS);
 };
 
 /**
@@ -118,6 +149,10 @@ const calculateFinalSettlement = (totalPaid, proratedRent) => {
 
 module.exports = {
   getDaysInMonth,
+  istDayNumber,
+  getCurrentBillingMonth,
+  daysPastDue,
+  isPastDueDate,
   calculateDueDate,
   calculateOccupiedDays,
   calculateProratedRent,

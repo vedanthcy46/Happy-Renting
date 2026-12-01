@@ -1,6 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const { isPastDueDate } = require('../utils/billingCalculationService');
 
 const monthlyRentRecordSchema = new mongoose.Schema(
   {
@@ -283,8 +284,8 @@ monthlyRentRecordSchema.pre('save', function() {
     this.status = 'partial';
   } else {
     // If totalPaid is 0, check if it is overdue vs pending based on due date
-    const today = new Date();
-    if (this.dueDate && new Date(this.dueDate) < today) {
+    // Overdue only after the due day has fully passed (IST), e.g. from the 6th.
+    if (isPastDueDate(this.dueDate)) {
       this.status = 'overdue';
     } else {
       this.status = 'pending';

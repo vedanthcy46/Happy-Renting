@@ -154,7 +154,7 @@ const getBillDetail = async (req, res, next) => {
 // ─────────────────────────────────────────────────────────────────────────────
 const createBill = async (req, res, next) => {
   try {
-    const { tenantId, month, dueDate, notes } = req.body;
+    const { tenantId, month, notes } = req.body;
 
     if (!tenantId || !month) {
       return res.status(400).json({ success: false, message: 'tenantId and month are required' });
@@ -216,7 +216,7 @@ const createBill = async (req, res, next) => {
       propertyId: tenant.propertyId,
       ownerId   : tenant.ownerId,
       month,
-      dueDate   : new Date(dueDate),
+      dueDate   : computedDueDate,
       items,
       notes,
       status    : 'DRAFT',

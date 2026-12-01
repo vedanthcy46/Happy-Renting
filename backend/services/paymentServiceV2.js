@@ -22,6 +22,7 @@ const logger = require('../config/logger');
 const logActivity = require('../utils/activityLogger');
 const { generateMonthlyBillingPeriod } = require('../utils/billingHelpers');
 const billingCalculationService = require('../utils/billingCalculationService');
+const { isPastDueDate } = billingCalculationService;
 
 const DEFAULT_RENT_DUE_DAY = parseInt(process.env.DEFAULT_RENT_DUE_DAY || '5', 10);
 
@@ -962,13 +963,12 @@ const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
 
 const calculateStatus = (totalRent, totalPaid, dueDate) => {
   const remaining = totalRent - totalPaid;
-  const now = new Date();
 
   if (remaining === 0) {
     return 'paid';
   } else if (totalPaid > 0 && remaining > 0) {
     return 'partial';
-  } else if (dueDate && now > dueDate && remaining > 0) {
+  } else if (isPastDueDate(dueDate) && remaining > 0) {
     return 'overdue';
   }
   return 'pending';
