@@ -33,6 +33,12 @@ const getCurrentBillingMonth = (now = new Date()) => {
 };
 
 /**
+ * IST calendar day as 'YYYY-MM-DD'.
+ */
+const getISTDateString = (now = new Date()) =>
+  new Date(new Date(now).getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+
+/**
  * Calendar days (IST) that `now` is past `dueDate`.
  * Negative before the due day, 0 on the due day, positive afterwards.
  */
@@ -151,6 +157,7 @@ module.exports = {
   getDaysInMonth,
   istDayNumber,
   getCurrentBillingMonth,
+  getISTDateString,
   daysPastDue,
   isPastDueDate,
   calculateDueDate,

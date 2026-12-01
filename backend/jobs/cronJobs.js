@@ -20,89 +20,105 @@ const backupService = require('../services/backupService');
 const ledgerQueueService = require('../services/ledgerQueueService');
 const walletService = require('../services/walletService');
 const dailyDigestService = require('../services/dailyDigestService');
+const dailyCronRunService = require('../services/dailyCronRunService');
 
 const dailyJobsGuard = createConcurrencyGuard('daily-jobs', logger);
 const queueProcessorGuard = createConcurrencyGuard('queue-processor', logger);
 const digestWatchdogGuard = createConcurrencyGuard('digest-watchdog', logger);
 
-const runDailyJobs = async () => {
-  return await dailyJobsGuard.run(async () => {
-  logger.info('[CRON] Starting daily rent status check (IST timezone)...');
-  
-  try {
-    const today    = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(today.getDate() + 1);
+const runV1RentChecks = async () => {
+  const today    = new Date();
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
 
-    // ───────────────────────────────────────────────────────────────────────
-    // V1 SYSTEM (Legacy)
-    // ───────────────────────────────────────────────────────────────────────
-    // 1. Check for Pre-Due Reminders (Due Tomorrow)
-    const pendingReminders = await Payment.find({
-      status: { $nin: ['paid', 'processing'] },
-      dueDate: { 
-        $gte: tomorrow, 
-        $lt: new Date(tomorrow.getTime() + 24 * 60 * 60 * 1000) 
-      },
-      reminderSent: false
-    }).populate('userId ownerId propertyId roomId');
+  // 1. Check for Pre-Due Reminders (Due Tomorrow)
+  const pendingReminders = await Payment.find({
+    status: { $nin: ['paid', 'processing'] },
+    dueDate: { 
+      $gte: tomorrow, 
+      $lt: new Date(tomorrow.getTime() + 24 * 60 * 60 * 1000) 
+    },
+    reminderSent: false
+  }).populate('userId ownerId propertyId roomId');
 
-    for (const p of pendingReminders) {
-      await emailService.sendRentDueReminder(p.userId, p, p.propertyId, p.roomId, p.ownerId);
-      p.reminderSent = true;
-      await p.save();
-    }
-
-    // 2. Check for Overdue Payments
-    const overduePayments = await Payment.find({
-      status: { $nin: ['paid', 'processing', 'overdue'] },
-      dueDate: { $lt: today }
-    }).populate('userId ownerId propertyId roomId');
-
-    for (const p of overduePayments) {
-      p.status = 'overdue';
-      await p.save();
-      await emailService.sendOverdueAlert(p.userId, p, p.propertyId, p.roomId, p.ownerId);
-      logger.info(`[CRON-V1] Payment ${p._id} marked as OVERDUE`);
-    }
-
-    // ───────────────────────────────────────────────────────────────────────
-    // V2 SYSTEM (Ledger-based)
-    // ───────────────────────────────────────────────────────────────────────
-    try {
-      logger.info('[CRON-V2] Generating V2 Monthly Rent Records...');
-      await billingServiceV2.generateMonthlyBills(); // Globally for all owners
-    } catch (err) {
-      logger.error(`[CRON ERROR] generateMonthlyBills failed: ${err.message}`);
-    }
-
-    try {
-      logger.info('[CRON-V2] Updating V2 Overdue Statuses...');
-      await billingServiceV2.updateOverduePayments(); // Globally
-    } catch (err) {
-      logger.error(`[CRON ERROR] updateOverduePayments failed: ${err.message}`);
-    }
-
-    try {
-      logger.info('[CRON-V2] Purging Privacy Data for vacated tenants...');
-      await billingServiceV2.purgePrivacyData();
-    } catch (err) {
-      logger.error(`[CRON ERROR] purgePrivacyData failed: ${err.message}`);
-    }
-
-    try {
-      logger.info('[CRON-V2] Charging landlord monthly subscriptions...');
-      await walletService.chargeMonthlySubscriptions();
-    } catch (err) {
-      logger.error(`[CRON ERROR] chargeMonthlySubscriptions failed: ${err.message}`);
-    }
-
-    logger.info(`[CRON] Daily check completed successfully.`);
-  } catch (err) {
-    logger.error(`[CRON ERROR] ${err.message}`);
+  for (const p of pendingReminders) {
+    await emailService.sendRentDueReminder(p.userId, p, p.propertyId, p.roomId, p.ownerId);
+    p.reminderSent = true;
+    await p.save();
   }
+
+  // 2. Check for Overdue Payments
+  const overduePayments = await Payment.find({
+    status: { $nin: ['paid', 'processing', 'overdue'] },
+    dueDate: { $lt: today }
+  }).populate('userId ownerId propertyId roomId');
+
+  for (const p of overduePayments) {
+    p.status = 'overdue';
+    await p.save();
+    await emailService.sendOverdueAlert(p.userId, p, p.propertyId, p.roomId, p.ownerId);
+    logger.info(`[CRON-V1] Payment ${p._id} marked as OVERDUE`);
+  }
+};
+
+/**
+ * Runs the daily job at most once per IST day.
+ * @param {object} [opts]
+ * @param {string} [opts.source]      'scheduled' | 'manual' | 'secret'
+ * @param {*}      [opts.triggeredBy] user id for manual runs
+ * @returns {Promise<{skipped: boolean, reason?: string, run?: object}>}
+ */
+const runDailyJobs = async ({ source = 'scheduled', triggeredBy = null } = {}) => {
+  const guarded = await dailyJobsGuard.run(async () => {
+    const { claimed, run } = await dailyCronRunService.claimDailyRun({ source, triggeredBy });
+    if (!claimed) {
+      logger.info(`[CRON] Daily jobs already ${run?.status} for ${run?.runDate}; skipping (${source}).`);
+      return { skipped: true, reason: 'already_done', run };
+    }
+
+    const failedSteps = [];
+    let fatalError = null;
+    const step = async (name, fn) => {
+      try {
+        await fn();
+      } catch (err) {
+        failedSteps.push(name);
+        logger.error(`[CRON ERROR] ${name} failed: ${err.message}`);
+      }
+    };
+
+    logger.info(`[CRON] Starting daily rent status check (IST timezone, source=${source})...`);
+
+    try {
+      await step('v1-rent-reminders-and-overdue', runV1RentChecks);
+
+      logger.info('[CRON-V2] Generating V2 Monthly Rent Records...');
+      await step('generateMonthlyBills', () => billingServiceV2.generateMonthlyBills()); // Globally for all owners
+
+      logger.info('[CRON-V2] Updating V2 Overdue Statuses...');
+      await step('updateOverduePayments', () => billingServiceV2.updateOverduePayments()); // Globally
+
+      logger.info('[CRON-V2] Purging Privacy Data for vacated tenants...');
+      await step('purgePrivacyData', () => billingServiceV2.purgePrivacyData());
+
+      logger.info('[CRON-V2] Charging landlord monthly subscriptions...');
+      await step('chargeMonthlySubscriptions', () => walletService.chargeMonthlySubscriptions());
+    } catch (err) {
+      fatalError = err.message;
+      logger.error(`[CRON ERROR] ${err.message}`);
+    }
+
+    // A run with failed steps is marked 'failed' so it can be retried (all steps are idempotent).
+    await dailyCronRunService.finishDailyRun(run, { failedSteps, error: fatalError });
+    logger.info(`[CRON] Daily check finished (failedSteps=${failedSteps.length}).`);
+    const finished = await dailyCronRunService.getDailyRunStatus();
+    return { skipped: false, run: finished.todayRun };
   });
+
+  // The in-memory guard only skips when a run is in progress in this process.
+  if (guarded.skipped) return { skipped: true, reason: 'running' };
+  return guarded.result;
 };
 
 const startCronJobs = () => {

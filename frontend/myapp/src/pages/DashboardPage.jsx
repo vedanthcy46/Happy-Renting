@@ -23,7 +23,103 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   UserPlus,
+  Play,
+  RefreshCw,
 } from 'lucide-react';
+
+// ── Admin: manually trigger the daily cron (bill generation, overdue marking…) ──
+// The backend runs it at most once per IST day; the button is blocked once done.
+const DailyCronCard = () => {
+  const toast = useToast();
+  const [status, setStatus] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [triggering, setTriggering] = useState(false);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const res = await api.get('/system/daily-cron-status');
+      setStatus(res.data);
+      return res.data;
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load daily cron status');
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+
+  // While a run is in progress, poll until it finishes.
+  useEffect(() => {
+    if (!status?.running) return undefined;
+    const id = setInterval(loadStatus, 4000);
+    return () => clearInterval(id);
+  }, [status?.running, loadStatus]);
+
+  const handleTrigger = async () => {
+    setTriggering(true);
+    try {
+      await api.post('/system/trigger-daily-cron');
+      toast.success('Daily cron started');
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to trigger daily cron');
+    } finally {
+      await loadStatus();
+      setTriggering(false);
+    }
+  };
+
+  const run = status?.todayRun;
+  const fmt = (d) => (d ? new Date(d).toLocaleString('en-IN') : '—');
+
+  let label = 'Run Daily Cron Now';
+  let blocked = false;
+  if (status?.running) { label = 'Running…'; blocked = true; }
+  else if (status?.alreadyDone) { label = 'Already done today'; blocked = true; }
+  else if (run?.status === 'failed') { label = 'Retry Daily Cron'; }
+
+  return (
+    <div className="card p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="min-w-0">
+        <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+          <RefreshCw className="w-4 h-4 text-brand-400" />
+          Daily Cron
+        </h2>
+        <p className="text-slate-400 text-sm mt-1">
+          Generates monthly bills, marks overdue rent and sends reminders. Runs automatically at 1:00 AM IST and only once per day.
+        </p>
+        {!loading && (
+          <p className="text-xs mt-2 text-slate-500" data-testid="daily-cron-status">
+            {status?.alreadyDone && (
+              <span className="text-success">
+                Already completed today ({run?.source === 'manual' ? 'manually' : 'automatically'} at {fmt(run?.finishedAt)}).
+              </span>
+            )}
+            {status?.running && <span className="text-warning">In progress since {fmt(run?.startedAt)}…</span>}
+            {!status?.alreadyDone && !status?.running && run?.status === 'failed' && (
+              <span className="text-danger">
+                Last run failed{run.failedSteps?.length ? ` (${run.failedSteps.join(', ')})` : ''} — you can retry.
+              </span>
+            )}
+            {!status?.alreadyDone && !status?.running && !run && 'Not run yet today.'}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn-primary flex items-center gap-2 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+        onClick={handleTrigger}
+        disabled={loading || triggering || blocked}
+        title={blocked ? label : undefined}
+      >
+        <Play className="w-4 h-4" />
+        {triggering ? 'Starting…' : label}
+      </button>
+    </div>
+  );
+};
+
 
 const StatCard = ({ label, value, sub, icon, color, trend }) => (
   <div className="stat-card animate-fade-in">
@@ -140,6 +236,8 @@ const DashboardPage = () => {
           <h1 className="page-title">Admin Overview</h1>
           <p className="text-slate-400 text-sm mt-1">System-wide performance and owner management</p>
         </div>
+
+        <DailyCronCard />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           <StatCard label="Total Owners" value={stats?.totalOwners} icon={<Shield className="w-5 h-5" />} color="bg-brand-600" />
