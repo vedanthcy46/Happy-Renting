@@ -7,6 +7,7 @@ const {
   getCurrentBillingMonth,
   daysPastDue,
   isPastDueDate,
+  startOfNextISTDay,
 } = require('../utils/billingCalculationService');
 
 // IST helper: build an instant from an IST wall-clock time.
@@ -47,4 +48,14 @@ test('current billing month follows the IST calendar, not UTC', () => {
 
 test('missing due date is never overdue', () => {
   assert.equal(isPastDueDate(null), false);
+});
+
+test('rent due today or earlier is included by the end-of-today IST cutoff, due tomorrow is not', () => {
+  const now = ist(2026, 12, 5, 9, 0); // 09:00 IST on the 5th
+  const cutoff = startOfNextISTDay(now);
+  assert.ok(calculateDueDate('2026-12') < cutoff, 'due today is included');
+  assert.ok(calculateDueDate('2026-11') < cutoff, 'overdue is included');
+  assert.ok(!(ist(2026, 12, 6, 12, 0) < cutoff), 'due tomorrow is excluded');
+  // 09:00 IST on the 4th: the 5th is still tomorrow and must be excluded
+  assert.ok(!(calculateDueDate('2026-12') < startOfNextISTDay(ist(2026, 12, 4, 9, 0))));
 });

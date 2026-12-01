@@ -67,8 +67,9 @@ const requestTenantDeletion = async ({ userId, reason }) => {
 
   notificationService.sendPushNotification({
     userId: tenantRecord.ownerId,
-    title: 'Tenant Deletion Request',
-    body: `${user.email} has requested account deletion.`,
+    i18nKey: 'deletion.requested.title',
+    i18nBodyKey: 'deletion.requested.body',
+    i18nVars: { email: user.email },
     type: 'deletion_requested',
     data: { referenceId: deleteRequest.referenceId }
   }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -177,8 +178,8 @@ const ownerApproveDeletion = async (requestId, ownerId) => {
 
   notificationService.sendPushNotification({
     userId: request.userId,
-    title: 'Deletion Approved',
-    body: `Your account deletion has been approved.`,
+    i18nKey: 'deletion.approved.title',
+    i18nBodyKey: 'deletion.approved.body',
     type: 'deletion_approved',
     data: { referenceId: request.referenceId, scheduledDeletionAt: deletionDate }
   }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -226,8 +227,8 @@ const ownerRejectDeletion = async (requestId, ownerId, reason) => {
 
   notificationService.sendPushNotification({
     userId: request.userId,
-    title: 'Deletion Request Rejected',
-    body: `Your deletion request was rejected.`,
+    i18nKey: 'deletion.rejected.title',
+    i18nBodyKey: 'deletion.rejected.body',
     type: 'deletion_rejected',
     data: { referenceId: request.referenceId }
   }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -352,8 +353,8 @@ const performDeletion = async (tenantRecord, request) => {
 
   notificationService.sendPushNotification({
     userId: tenantRecord.ownerId,
-    title: 'Tenant Account Deleted',
-    body: `A tenant account has been permanently deleted.`,
+    i18nKey: 'deletion.completed.title',
+    i18nBodyKey: 'deletion.completed.body',
     type: 'deletion_completed',
     data: { tenantId: tenantRecord._id }
   }).catch(err => logger.error(`[Push] Failed: ${err.message}`));

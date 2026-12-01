@@ -93,8 +93,9 @@ const createComplaint = async (req, res, next) => {
 
     notificationService.sendPushNotification({
       userId: tenant.ownerId,
-      title: 'New Complaint',
-      body: `New complaint: ${complaint.title}`,
+      i18nKey: 'complaint.new.title',
+      i18nBodyKey: 'complaint.new.body',
+      i18nVars: { title: complaint.title },
       type: 'complaint_raised',
       data: { complaintId: complaint._id }
     }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -149,8 +150,9 @@ const updateComplaint = async (req, res, next) => {
 
           notificationService.sendPushNotification({
             userId: tenant.userId._id,
-            title: 'Complaint Resolved',
-            body: `Your complaint "${complaint.title}" has been resolved.`,
+            i18nKey: 'complaint.resolved.title',
+            i18nBodyKey: 'complaint.resolved.body',
+            i18nVars: { title: complaint.title },
             type: 'complaint_resolved',
             data: { complaintId: complaint._id }
           }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -234,8 +236,9 @@ const addComplaintComment = async (req, res, next) => {
     if (req.user.role === 'tenant') {
       notificationService.sendPushNotification({
         userId: complaint.ownerId,
-        title: 'New Comment on Complaint',
-        body: `${userRec ? userRec.name : 'Tenant'} commented: ${message}`,
+        i18nKey: 'complaint.comment.ownerTitle',
+        i18nBodyKey: 'complaint.comment.body',
+        i18nVars: { name: userRec ? userRec.name : 'Tenant', message },
         type: 'complaint_comment',
         data: { complaintId: complaint._id }
       }).catch(err => logger.error(`[Push] Failed: ${err.message}`));
@@ -244,8 +247,9 @@ const addComplaintComment = async (req, res, next) => {
       if (tenantRec?.userId) {
         notificationService.sendPushNotification({
           userId: tenantRec.userId._id,
-          title: 'New Comment on Your Complaint',
-          body: `${userRec ? userRec.name : 'Owner'} (owner) commented: ${message}`,
+          i18nKey: 'complaint.comment.tenantTitle',
+          i18nBodyKey: 'complaint.comment.body',
+          i18nVars: { name: userRec ? userRec.name : 'Owner', message },
           type: 'complaint_comment',
           data: { complaintId: complaint._id }
         }).catch(err => logger.error(`[Push] Failed: ${err.message}`));

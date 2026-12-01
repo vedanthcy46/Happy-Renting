@@ -19,7 +19,7 @@ const cloudinary = require('../config/cloudinaryConfig');
 const logger = require('../config/logger');
 const emailService = require('./emailService');
 const notificationService = require('./notificationService');
-const { getCurrentBillingMonth, daysPastDue, istDayNumber } = require('../utils/billingCalculationService');
+const { getCurrentBillingMonth, daysPastDue, istDayNumber, startOfNextISTDay } = require('../utils/billingCalculationService');
 
 /**
  * ensureMonthlyBillDraft(tenant, month, rentRecord)
@@ -258,6 +258,18 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
 
     for (const [ownerId, data] of ownerSummaryMap.entries()) {
       if (data.count > 0) {
+        // Push: drafts must be published by the owner before tenants can see/pay them.
+        notificationService.sendPushNotification({
+          userId: data.owner._id || data.owner,
+          i18nKey: 'bill.draftsReady.title',
+          i18nBodyKey: 'bill.draftsReady.body',
+          i18nVars: { count: data.count, month: targetMonthLabel },
+          type: 'billing',
+          data: { month: targetMonthLabel, draftCount: data.count },
+        }).catch((err) => {
+          logger.error(`[BILLING SUMMARY ERROR] Failed to push draft-bills notice to owner ${ownerId}: ${err.message}`);
+        });
+
         await emailService.sendOwnerBillingSummaryEmail(data.owner, data.count, targetMonthLabel).catch((err) => {
           logger.error(`[BILLING SUMMARY ERROR] Failed to send email to owner ${ownerId}: ${err.message}`);
         });
@@ -277,6 +289,42 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
     emailService.sendSystemFailureAlert('generateMonthlyBills Failed', err.stack).catch(() => null);
     throw err;
   }
+};
+
+/**
+ * remindOwnersOfUnpublishedBills()
+ * Drafts are invisible to tenants until the owner publishes them, so they can never be paid
+ * or go overdue. Nudge each owner with unpublished drafts on the due day and then again
+ * 3, 7, 14 and 30 days later, measured from the oldest draft's due date. Runs once per IST day
+ * (daily cron), so no per-owner state is needed.
+ */
+const DRAFT_REMINDER_DAYS = [0, 3, 7, 14, 30];
+const remindOwnersOfUnpublishedBills = async () => {
+  const now = new Date();
+  const groups = await MonthlyBill.aggregate([
+    { $match: { status: 'DRAFT', isPublished: false, dueDate: { $lt: startOfNextISTDay(now) } } },
+    { $group: { _id: '$ownerId', count: { $sum: 1 }, oldestDue: { $min: '$dueDate' }, oldestMonth: { $min: '$month' } } },
+  ]);
+
+  let sent = 0;
+  for (const g of groups) {
+    if (!DRAFT_REMINDER_DAYS.includes(daysPastDue(g.oldestDue, now))) continue;
+    try {
+      await notificationService.sendPushNotification({
+        userId: g._id,
+        i18nKey: 'bill.draftsPending.title',
+        i18nBodyKey: 'bill.draftsPending.body',
+        i18nVars: { count: g.count, month: g.oldestMonth },
+        type: 'billing',
+        data: { month: g.oldestMonth, draftCount: g.count },
+      });
+      sent++;
+    } catch (err) {
+      logger.error(`[BILLING] Failed to push unpublished-bills reminder to owner ${g._id}: ${err.message}`);
+    }
+  }
+  logger.info(`[BILLING] Unpublished-bill reminders sent to ${sent} owner(s)`);
+  return sent;
 };
 
 /**
@@ -686,6 +734,7 @@ module.exports = {
   ensureMonthlyBillDraft,
   generateMonthlyBills,
   updateOverduePayments,
+  remindOwnersOfUnpublishedBills,
   getSummaryMetrics,
   purgePrivacyData,
   migrateExistingTenants

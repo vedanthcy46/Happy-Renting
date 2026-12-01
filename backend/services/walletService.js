@@ -7,8 +7,8 @@ const WithdrawalRequest = require('../models/WithdrawalRequest');
 const PlatformSettings = require('../models/PlatformSettings');
 const PaymentTransaction = require('../models/PaymentTransaction');
 const SettlementAuditLog = require('../models/SettlementAuditLog');
-const Notification = require('../models/Notification');
 const emailService = require('./emailService');
+const notificationService = require('./notificationService');
 const User = require('../models/User');
 const logger = require('../config/logger');
 
@@ -319,6 +319,7 @@ const requestWithdrawal = async (ownerId, amount, bankDetails, session = null) =
  * Process withdrawal request (approve, reject, or complete manual settlement).
  */
 const processWithdrawal = async (requestId, action, details = {}, adminId, session = null) => {
+  let pushAfterCommit = null;
   const processFn = async (txSession) => {
     const request = await WithdrawalRequest.findById(requestId).session(txSession);
     if (!request) {
@@ -395,18 +396,15 @@ const processWithdrawal = async (requestId, action, details = {}, adminId, sessi
         { session: txSession }
       );
 
-      // Create Notification
-      await Notification.create(
-        [
-          {
-            userId: request.ownerId,
-            title: 'Withdrawal Request Rejected',
-            message: `Your withdrawal request of ₹${request.amount} has been rejected. Reason: ${request.rejectionReason}`,
-            type: 'alert'
-          }
-        ],
-        { session: txSession }
-      );
+      // Notify (in-app + push) once the transaction has committed — see below.
+      pushAfterCommit = {
+        userId: request.ownerId,
+        i18nKey: 'withdrawal.rejected.title',
+        i18nBodyKey: 'withdrawal.rejected.body',
+        i18nVars: { amount: request.amount, reason: request.rejectionReason || 'Not specified' },
+        type: 'alert',
+        data: { withdrawalRequestId: request._id },
+      };
 
       logger.info(`[WALLET] Withdrawal rejected requestId=${requestId} by admin=${adminId}. Balance refunded.`);
       return request;
@@ -490,18 +488,15 @@ const processWithdrawal = async (requestId, action, details = {}, adminId, sessi
         { session: txSession }
       );
 
-      // Create Notification
-      await Notification.create(
-        [
-          {
-            userId: request.ownerId,
-            title: 'Withdrawal Request Settled',
-            message: `Your withdrawal request of ₹${request.amount} has been completed. UTR: ${utr}`,
-            type: 'billing'
-          }
-        ],
-        { session: txSession }
-      );
+      // Notify (in-app + push) once the transaction has committed — see below.
+      pushAfterCommit = {
+        userId: request.ownerId,
+        i18nKey: 'withdrawal.settled.title',
+        i18nBodyKey: 'withdrawal.settled.body',
+        i18nVars: { amount: request.amount, utr },
+        type: 'billing',
+        data: { withdrawalRequestId: request._id },
+      };
 
       // Send Email
       const owner = await User.findById(request.ownerId).session(txSession);
@@ -516,11 +511,17 @@ const processWithdrawal = async (requestId, action, details = {}, adminId, sessi
     throw new Error(`Invalid withdrawal process action: ${action}`);
   };
 
-  if (session) {
-    return await processFn(session);
-  } else {
-    return await withTransaction(processFn);
+  const result = session
+    ? await processFn(session)
+    : await withTransaction(processFn);
+
+  // Sent after the work above succeeded. sendPushNotification stores the in-app
+  // notification itself and must not run inside the DB transaction.
+  if (pushAfterCommit) {
+    await notificationService.sendPushNotification(pushAfterCommit)
+      .catch(err => logger.error(`[WALLET] Withdrawal push failed: ${err.message}`));
   }
+  return result;
 };
 
 /**
