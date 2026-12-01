@@ -7,6 +7,7 @@ const NotificationQueue = require('../models/NotificationQueue');
 const LedgerJob = require('../models/LedgerJob');
 const SystemHealth = require('../models/SystemHealth');
 const { runDailyJobs } = require('../jobs/cronJobs');
+const dailyCronRunService = require('../services/dailyCronRunService');
 
 // ── GET /api/system/health ───────────────────────────────────────────────
 router.get('/health', authenticate, authorize('superadmin'), async (req, res, next) => {
@@ -105,33 +106,64 @@ router.get('/queue-metrics', authenticate, authorize('superadmin'), async (req, 
   }
 });
 
-// ── POST /api/system/trigger-daily-cron ────────────────────────────────────
-// Supports two auth methods:
-//  1. JWT superadmin token (manual trigger from dashboard)
-//  2. CRON_SECRET header (for external cron services like cron-job.org)
-router.post('/trigger-daily-cron', async (req, res, next) => {
+// ── Daily cron: once per IST day ───────────────────────────────────────────
+// The daily job (bill generation, overdue marking, ...) runs at most once per
+// IST day, whether it is started by the 01:00 schedule, an external cron
+// service or the admin portal. See services/dailyCronRunService.js.
+
+// GET /api/system/daily-cron-status — has today's run happened?
+router.get('/daily-cron-status', authenticate, authorize('superadmin'), async (req, res, next) => {
   try {
-    const cronSecret = process.env.CRON_SECRET;
-    const providedSecret = req.headers['x-cron-secret'];
-
-    // Allow if valid CRON_SECRET header is provided
-    const hasValidSecret = cronSecret && providedSecret === cronSecret;
-
-    // Otherwise fall back to JWT superadmin auth
-    if (!hasValidSecret) {
-      return authenticate(req, res, async () => {
-        authorize('superadmin')(req, res, async () => {
-          runDailyJobs().catch(err => console.error('[TRIGGER CRON] Failed:', err));
-          res.status(200).json({ success: true, message: 'Daily cron triggered.' });
-        });
-      });
-    }
-
-    runDailyJobs().catch(err => console.error('[TRIGGER CRON] Failed:', err));
-    res.status(200).json({ success: true, message: 'Daily cron triggered via secret.' });
+    res.status(200).json({ success: true, ...(await dailyCronRunService.getDailyRunStatus()) });
   } catch (err) {
     next(err);
   }
+});
+
+// POST /api/system/trigger-daily-cron
+// Supports two auth methods:
+//  1. JWT superadmin token (manual trigger from dashboard)
+//  2. CRON_SECRET header (for external cron services like cron-job.org)
+const startDailyCron = async (req, res, next, { source, triggeredBy }) => {
+  try {
+    const status = await dailyCronRunService.getDailyRunStatus();
+    if (!status.canTrigger) {
+      return res.status(409).json({
+        success: false,
+        alreadyDone: status.alreadyDone,
+        running: status.running,
+        message: status.running
+          ? 'Daily cron is already running.'
+          : 'Daily cron has already been run today.',
+        ...status,
+      });
+    }
+
+    // Fire and forget: the job can take a while. The claim inside runDailyJobs
+    // is atomic, so a concurrent trigger that loses the race is simply skipped.
+    runDailyJobs({ source, triggeredBy }).catch(err => console.error('[TRIGGER CRON] Failed:', err));
+    return res.status(202).json({ success: true, message: 'Daily cron triggered.' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+router.post('/trigger-daily-cron', (req, res, next) => {
+  const cronSecret = process.env.CRON_SECRET;
+  const providedSecret = req.headers['x-cron-secret'];
+
+  if (cronSecret && providedSecret === cronSecret) {
+    return startDailyCron(req, res, next, { source: 'secret', triggeredBy: null });
+  }
+
+  // Otherwise fall back to JWT superadmin auth
+  authenticate(req, res, (authErr) => {
+    if (authErr) return next(authErr);
+    authorize('superadmin')(req, res, (roleErr) => {
+      if (roleErr) return next(roleErr);
+      startDailyCron(req, res, next, { source: 'manual', triggeredBy: req.user._id });
+    });
+  });
 });
 
 // ── Notification Bell Routes ────────────────────────────────────────────────
