@@ -11,6 +11,7 @@
 
 require('dotenv').config({ path: __dirname + '/../.env' });
 const mongoose = require('mongoose');
+require('../models/User'); // registers the model used by populate('userId')
 const MonthlyBill = require('../models/MonthlyBill');
 const MonthlyRentRecord = require('../models/MonthlyRentRecord');
 const { isPastDueDate, daysPastDue, getISTDateString } = require('../utils/billingCalculationService');
