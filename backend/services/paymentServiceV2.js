@@ -73,7 +73,7 @@ const ensureMonthlyRentRecord = async (tenantId, month, totalRent, options = {})
   const providedDue = options.dueDate ? new Date(options.dueDate) : null;
   const dueDate = providedDue && !isNaN(providedDue.getTime())
     ? providedDue
-    : billingCalculationService.calculateDueDate(month);
+    : billingCalculationService.calculateBillDueDate(month);
   
   const joinDate = new Date(tenant.moveInDate || tenant.joinDate || Date.now());
   const exitDate = tenant.exitDate ? new Date(tenant.exitDate) : null;

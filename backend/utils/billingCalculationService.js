@@ -73,6 +73,23 @@ const calculateDueDate = (monthStr) => {
 };
 
 /**
+ * Due date for a bill covering `monthStr` that is generated at `generatedAt`.
+ * It is the due day (5th) of the billing month, but never earlier than the due day of the month
+ * the bill was generated in. So a bill is never overdue the moment it is generated:
+ *   - December bill generated on 1 Dec            -> 5 Dec
+ *   - November bill generated on 1 Dec (postpaid) -> 5 Dec
+ *   - November bill generated on 1 Nov            -> 5 Nov
+ * @param {string} monthStr - 'YYYY-MM' the bill covers
+ * @param {Date} [generatedAt]
+ * @returns {Date}
+ */
+const calculateBillDueDate = (monthStr, generatedAt = new Date()) => {
+  const base = calculateDueDate(monthStr);
+  const generationDue = calculateDueDate(getCurrentBillingMonth(generatedAt));
+  return generationDue > base ? generationDue : base;
+};
+
+/**
  * Calculate the exact inclusive occupied days within a target month.
  * @param {string} targetMonthStr - 'YYYY-MM'
  * @param {Date} joinDate 
@@ -167,6 +184,7 @@ module.exports = {
   daysPastDue,
   isPastDueDate,
   calculateDueDate,
+  calculateBillDueDate,
   calculateOccupiedDays,
   calculateProratedRent,
   calculateFinalSettlement

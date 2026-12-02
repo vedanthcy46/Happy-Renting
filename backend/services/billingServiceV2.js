@@ -28,8 +28,8 @@ const { getCurrentBillingMonth, daysPastDue, istDayNumber, startOfNextISTDay } =
  * Called by the cron after a MonthlyRentRecord is created.
  */
 const ensureMonthlyBillDraft = async (tenant, month) => {
-  const { calculateDueDate, calculateOccupiedDays, calculateProratedRent } = require('../utils/billingCalculationService');
-  const dueDate = calculateDueDate(month);
+  const { calculateBillDueDate, calculateOccupiedDays, calculateProratedRent } = require('../utils/billingCalculationService');
+  const dueDate = calculateBillDueDate(month);
   const existing = await MonthlyBill.findOne({ tenantId: tenant._id, month });
   if (existing) return existing;
 
@@ -302,6 +302,21 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
  * @returns {Promise<{checked: number, fixed: number}>}
  */
 const syncRentDueDatesFromBills = async ({ dryRun = false } = {}) => {
+  // 1. Bills generated after their month's due day must not be due in the past: move such due
+  //    dates forward to the due day of the generation month (never earlier).
+  const { calculateBillDueDate } = require('../utils/billingCalculationService');
+  const unpaid = await MonthlyBill.find({ status: { $in: ['DRAFT', 'PENDING', 'PARTIAL', 'OVERDUE'] } })
+    .select('month dueDate createdAt').lean();
+  let normalized = 0;
+  for (const b of unpaid) {
+    const expected = calculateBillDueDate(b.month, b.createdAt);
+    if (b.dueDate && new Date(b.dueDate).getTime() >= expected.getTime()) continue;
+    normalized++;
+    logger.info(`[DUE DATE SYNC] bill=${b._id} month=${b.month} due ${b.dueDate && new Date(b.dueDate).toISOString()} -> ${expected.toISOString()} (generated ${new Date(b.createdAt).toISOString()})${dryRun ? ' (dry run)' : ''}`);
+    if (!dryRun) await MonthlyBill.updateOne({ _id: b._id }, { $set: { dueDate: expected } });
+  }
+
+  // 2. Rent records follow their bill.
   const STATUS_MAP = { pending: 'PENDING', partial: 'PARTIAL', overdue: 'OVERDUE' };
   const bills = await MonthlyBill.find({
     isPublished: true,
@@ -336,8 +351,8 @@ const syncRentDueDatesFromBills = async ({ dryRun = false } = {}) => {
       logger.error(`[DUE DATE SYNC] Failed for record ${record._id}: ${err.message}`);
     }
   }
-  logger.info(`[DUE DATE SYNC] checked=${records.length} fixed=${fixed}${dryRun ? ' (dry run)' : ''}`);
-  return { checked: records.length, fixed };
+  logger.info(`[DUE DATE SYNC] bills normalized=${normalized} records checked=${records.length} fixed=${fixed}${dryRun ? ' (dry run)' : ''}`);
+  return { checked: records.length, fixed, normalized };
 };
 
 /**

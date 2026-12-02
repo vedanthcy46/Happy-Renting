@@ -25,6 +25,10 @@ const paymentServiceV2 = require('../services/paymentServiceV2');
 
 const VALID_ITEM_TYPES = ['RENT', 'ELECTRICITY', 'WATER', 'MAINTENANCE', 'INTERNET', 'GAS', 'PARKING', 'CLEANING', 'SOCIETY', 'GARBAGE', 'LATE_FEE', 'OTHER'];
 
+// Bill status for a freshly published bill follows its rent record (e.g. overdue / partial),
+// instead of always being PENDING.
+const BILL_STATUS_FROM_RECORD = { pending: 'PENDING', partial: 'PARTIAL', overdue: 'OVERDUE', paid: 'PAID', overpaid: 'PAID', waived: 'WAIVED' };
+
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
 // ─────────────────────────────────────────────────────────────────────────────
@@ -176,10 +180,10 @@ const createBill = async (req, res, next) => {
       return res.status(409).json({ success: false, message: `A bill for ${month} already exists for this tenant`, bill: existing });
     }
 
-    const { calculateOccupiedDays, calculateProratedRent, calculateDueDate } = require('../utils/billingCalculationService');
+    const { calculateOccupiedDays, calculateProratedRent, calculateBillDueDate } = require('../utils/billingCalculationService');
     
     // Automatically calculate the universal due date (e.g. 5th of the month)
-    const computedDueDate = calculateDueDate(month);
+    const computedDueDate = calculateBillDueDate(month);
     const baseRent = tenant.roomId?.monthlyRent || 0;
     
     // Calculate prorated rent if this is the join month or exit month
@@ -436,7 +440,7 @@ const publishBill = async (req, res, next) => {
     bill.rentRecordId = rentRecord._id;
     bill.isPublished  = true;
     bill.publishedAt  = new Date();
-    bill.status       = 'PENDING';
+    bill.status       = BILL_STATUS_FROM_RECORD[rentRecord.status] || 'PENDING';
     await bill.save();
 
     // Push notification to tenant
@@ -611,7 +615,7 @@ const bulkPublishBills = async (req, res, next) => {
       bill.rentRecordId = rentRecord._id;
       bill.isPublished = true;
       bill.publishedAt = new Date();
-      bill.status = 'PENDING';
+      bill.status = BILL_STATUS_FROM_RECORD[rentRecord.status] || 'PENDING';
       await bill.save();
       notificationService.sendPushNotification({
         userId: bill.userId._id || bill.userId,
