@@ -66,8 +66,14 @@ const ensureMonthlyRentRecord = async (tenantId, month, totalRent, options = {})
   // Pre-calculate Proration Math using Strict Calculation Service
   const [year, monthNum] = month.split('-').map(Number);
 
-  // Align dueDate with MonthlyBill (PREPAID by default: 5th of the current month)
-  const dueDate = billingCalculationService.calculateDueDate(month);
+  // The MonthlyBill is the single source of truth for the due date. When a bill is being
+  // published its own dueDate is passed in; only fall back to the computed 5th of the month
+  // for records created without a bill. Recomputing here made published bills overdue while
+  // the bill itself still showed a future due date.
+  const providedDue = options.dueDate ? new Date(options.dueDate) : null;
+  const dueDate = providedDue && !isNaN(providedDue.getTime())
+    ? providedDue
+    : billingCalculationService.calculateDueDate(month);
   
   const joinDate = new Date(tenant.moveInDate || tenant.joinDate || Date.now());
   const exitDate = tenant.exitDate ? new Date(tenant.exitDate) : null;
@@ -174,8 +180,10 @@ const ensureMonthlyRentRecord = async (tenantId, month, totalRent, options = {})
       logger.info(`[RENT RECORD] Updated fullRentAmount to ${totalRent} for rentRecordId=${rentRecord._id}`);
     }
     
-    // Explicit safety enforcement: Ensure legacy records without dueDate get one
-    if (!rentRecord.dueDate) {
+    // Ensure legacy records without dueDate get one, and keep the record in step with the
+    // bill's due date when one is supplied (saving re-evaluates pending/overdue status).
+    if (!rentRecord.dueDate || (providedDue && !isNaN(providedDue.getTime()) &&
+        new Date(rentRecord.dueDate).getTime() !== dueDate.getTime())) {
       rentRecord.dueDate = dueDate;
       needsSave = true;
     }

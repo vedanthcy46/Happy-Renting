@@ -292,6 +292,55 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
 };
 
 /**
+ * syncRentDueDatesFromBills()
+ * The MonthlyBill is the source of truth for the due date. Repairs published, unpaid rent records
+ * whose dueDate disagrees with their bill (e.g. records created before bills' due dates were
+ * honoured on publish), so a bill showing a future due date is not marked overdue. Saving the
+ * record re-evaluates its pending/overdue status; the bill status is then aligned with it.
+ * Idempotent; safe to run every day.
+ * @param {{dryRun?: boolean}} [opts]
+ * @returns {Promise<{checked: number, fixed: number}>}
+ */
+const syncRentDueDatesFromBills = async ({ dryRun = false } = {}) => {
+  const STATUS_MAP = { pending: 'PENDING', partial: 'PARTIAL', overdue: 'OVERDUE' };
+  const bills = await MonthlyBill.find({
+    isPublished: true,
+    rentRecordId: { $ne: null },
+    status: { $in: ['PENDING', 'PARTIAL', 'OVERDUE'] },
+  }).select('rentRecordId dueDate status').lean();
+
+  const billByRecord = new Map(bills.map(b => [String(b.rentRecordId), b]));
+  const records = await MonthlyRentRecord.find({
+    _id: { $in: [...billByRecord.keys()] },
+    status: { $in: ['pending', 'partial', 'overdue'] },
+  });
+
+  let fixed = 0;
+  for (const record of records) {
+    const bill = billByRecord.get(String(record._id));
+    if (!bill || !bill.dueDate) continue;
+    if (new Date(record.dueDate).getTime() === new Date(bill.dueDate).getTime()) continue;
+
+    logger.info(`[DUE DATE SYNC] record=${record._id} month=${record.month} due ${record.dueDate && new Date(record.dueDate).toISOString()} -> ${new Date(bill.dueDate).toISOString()}${dryRun ? ' (dry run)' : ''}`);
+    fixed++;
+    if (dryRun) continue;
+
+    try {
+      record.dueDate = bill.dueDate;
+      await record.save(); // pre-save hook recalculates status
+      const billStatus = STATUS_MAP[record.status];
+      if (billStatus && billStatus !== bill.status) {
+        await MonthlyBill.updateOne({ _id: bill._id }, { $set: { status: billStatus } });
+      }
+    } catch (err) {
+      logger.error(`[DUE DATE SYNC] Failed for record ${record._id}: ${err.message}`);
+    }
+  }
+  logger.info(`[DUE DATE SYNC] checked=${records.length} fixed=${fixed}${dryRun ? ' (dry run)' : ''}`);
+  return { checked: records.length, fixed };
+};
+
+/**
  * remindOwnersOfUnpublishedBills()
  * Drafts are invisible to tenants until the owner publishes them, so they can never be paid
  * or go overdue. Nudge each owner with unpublished drafts on the due day and then again
@@ -735,6 +784,7 @@ module.exports = {
   generateMonthlyBills,
   updateOverduePayments,
   remindOwnersOfUnpublishedBills,
+  syncRentDueDatesFromBills,
   getSummaryMetrics,
   purgePrivacyData,
   migrateExistingTenants
