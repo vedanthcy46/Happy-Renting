@@ -8,6 +8,7 @@ const {
   daysPastDue,
   isPastDueDate,
   startOfNextISTDay,
+  calculateBillDueDate,
 } = require('../utils/billingCalculationService');
 
 // IST helper: build an instant from an IST wall-clock time.
@@ -58,4 +59,23 @@ test('rent due today or earlier is included by the end-of-today IST cutoff, due 
   assert.ok(!(ist(2026, 12, 6, 12, 0) < cutoff), 'due tomorrow is excluded');
   // 09:00 IST on the 4th: the 5th is still tomorrow and must be excluded
   assert.ok(!(calculateDueDate('2026-12') < startOfNextISTDay(ist(2026, 12, 4, 9, 0))));
+});
+
+test('a bill is never due before the due day of the month it was generated in', () => {
+  const due = (month, gen) => daysPastDue(calculateBillDueDate(month, gen), ist(2026, 12, 5, 12, 0));
+  // December bill generated on 1 Dec -> due 5 Dec
+  assert.equal(due('2026-12', ist(2026, 12, 1, 1, 0)), 0);
+  // November bill generated on 1 Dec (postpaid) -> due 5 Dec, not 5 Nov
+  assert.equal(due('2026-11', ist(2026, 12, 1, 1, 0)), 0);
+  // November bill generated on 1 Nov -> due 5 Nov (30 days before 5 Dec)
+  assert.equal(due('2026-11', ist(2026, 11, 1, 1, 0)), 30);
+  // Never earlier than the billing month's own due day (generated before the month)
+  assert.equal(due('2026-12', ist(2026, 11, 20, 1, 0)), 0);
+});
+
+test('a bill generated 2 Dec for November is pending on 2 Dec and overdue from 6 Dec', () => {
+  const d = calculateBillDueDate('2026-11', ist(2026, 12, 1, 1, 0));
+  assert.equal(isPastDueDate(d, ist(2026, 12, 2, 10, 0)), false);
+  assert.equal(isPastDueDate(d, ist(2026, 12, 5, 23, 0)), false);
+  assert.equal(isPastDueDate(d, ist(2026, 12, 6, 1, 0)), true);
 });
