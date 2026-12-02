@@ -24,6 +24,15 @@
  *   node scripts/fix_due_dates_postpaid.js --from=2026-06   # limit to a month
  */
 
+// DEPRECATED: bills are generated on the 1st for the same month and due on the 5th of that month
+// (see billingCalculationService.calculateDueDate); the MonthlyBill is the source of truth for
+// the due date. This script would move every record's due date a month later, so it is disabled.
+// Use scripts/sync_rent_due_dates_from_bills.js instead. Pass --force only if you really need it.
+if (!process.argv.includes('--force')) {
+  console.error('fix_due_dates_postpaid.js is deprecated. Use scripts/sync_rent_due_dates_from_bills.js (or pass --force).');
+  process.exit(1);
+}
+
 require('dotenv').config({ path: __dirname + '/../.env' });
 
 const mongoose = require('mongoose');
