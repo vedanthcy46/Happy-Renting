@@ -9,6 +9,7 @@ const tenantService = require('../services/tenantService');
 const logActivity   = require('../utils/activityLogger');
 const emailService  = require('../services/emailService');
 const billingServiceV2 = require('../services/billingServiceV2');
+const paymentServiceV2 = require('../services/paymentServiceV2');
 const MoveOutRequest = require('../models/MoveOutRequest');
 const entitlementService = require('../services/entitlementService');
 
@@ -563,7 +564,16 @@ const markRefundSettled = async (req, res, next) => {
       logger.error(`[REFUND SETTLED] Post-settlement notification failed: ${notifyErr.message}`);
     }
 
-    res.status(200).json({ success: true, message: 'Refund marked as settled.', tenant });
+    // The deposit refund does not include overpaid rent credit. Surface it so it is not forgotten.
+    const unappliedRentCredit = await paymentServiceV2.getUnappliedRentCredit(tenant._id)
+      .catch(() => ({ amount: 0, months: [] }));
+    let message = 'Refund marked as settled.';
+    if (unappliedRentCredit.amount > 0) {
+      message += ` Note: ₹${unappliedRentCredit.amount} of overpaid rent credit (${unappliedRentCredit.months.map(m => m.month).join(', ')}) has not been refunded or adjusted.`;
+      logger.warn(`[REFUND SETTLED] tenant=${tenant._id} still has ₹${unappliedRentCredit.amount} unapplied rent credit`);
+    }
+
+    res.status(200).json({ success: true, message, tenant, unappliedRentCredit });
   } catch (err) {
     next(err);
   }

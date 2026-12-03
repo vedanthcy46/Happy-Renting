@@ -99,6 +99,12 @@ const tenantSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    // Short-lived lock so only one process at a time moves advance/overpaid credit between this
+    // tenant's rent records (see paymentServiceV2.applyAdvanceBalance).
+    advanceLockedUntil: {
+      type: Date,
+      default: null
+    },
     refundSettled: {
       type: Boolean,
       default: false

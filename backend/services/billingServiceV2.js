@@ -292,6 +292,56 @@ const generateMonthlyBills = async (ownerId, tenantId) => {
 };
 
 /**
+ * remindOwnersOfUnappliedCredit()
+ * A moved-out tenant's overpaid rent credit is not part of the deposit refund, so nothing else
+ * ever brings it up. Pushes each owner a summary 1, 7, 30 and 60 days after a tenant's exit while
+ * credit is still sitting unused. Stateless: relies on the once-per-IST-day cron.
+ */
+const CREDIT_REMINDER_DAYS = [1, 7, 30, 60];
+const remindOwnersOfUnappliedCredit = async () => {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 70 * 24 * 60 * 60 * 1000);
+  const vacated = await Tenant.find({ status: 'vacated', exitDate: { $gte: cutoff } })
+    .select('ownerId exitDate').lean();
+  const due = vacated.filter(t => CREDIT_REMINDER_DAYS.includes(daysPastDue(t.exitDate, now)));
+  if (due.length === 0) return 0;
+
+  const credits = await MonthlyRentRecord.aggregate([
+    { $match: { tenantId: { $in: due.map(t => t._id) }, advanceBalance: { $gt: 0 } } },
+    { $group: { _id: '$tenantId', amount: { $sum: '$advanceBalance' } } },
+  ]);
+  const creditByTenant = new Map(credits.map(c => [String(c._id), c.amount]));
+
+  const byOwner = new Map();
+  for (const t of due) {
+    const amount = creditByTenant.get(String(t._id));
+    if (!amount) continue;
+    const o = byOwner.get(String(t.ownerId)) || { ownerId: t.ownerId, count: 0, amount: 0 };
+    o.count++; o.amount += amount;
+    byOwner.set(String(t.ownerId), o);
+  }
+
+  let sent = 0;
+  for (const o of byOwner.values()) {
+    try {
+      await notificationService.sendPushNotification({
+        userId: o.ownerId,
+        i18nKey: 'credit.unapplied.title',
+        i18nBodyKey: 'credit.unapplied.body',
+        i18nVars: { count: o.count, amount: o.amount },
+        type: 'billing',
+        data: { unappliedCredit: o.amount, tenantCount: o.count },
+      });
+      sent++;
+    } catch (err) {
+      logger.error(`[BILLING] Failed to push unapplied-credit reminder to owner ${o.ownerId}: ${err.message}`);
+    }
+  }
+  logger.info(`[BILLING] Unapplied-credit reminders sent to ${sent} owner(s)`);
+  return sent;
+};
+
+/**
  * syncRentDueDatesFromBills()
  * The MonthlyBill is the source of truth for the due date. Repairs published, unpaid rent records
  * whose dueDate disagrees with their bill (e.g. records created before bills' due dates were
@@ -800,6 +850,7 @@ module.exports = {
   updateOverduePayments,
   remindOwnersOfUnpublishedBills,
   syncRentDueDatesFromBills,
+  remindOwnersOfUnappliedCredit,
   getSummaryMetrics,
   purgePrivacyData,
   migrateExistingTenants

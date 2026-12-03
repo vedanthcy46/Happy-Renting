@@ -96,6 +96,8 @@ const runDailyJobs = async ({ source = 'scheduled', triggeredBy = null } = {}) =
       logger.info('[CRON-V2] Generating V2 Monthly Rent Records...');
       await step('generateMonthlyBills', () => billingServiceV2.generateMonthlyBills()); // Globally for all owners
 
+      await step('remindOwnersOfUnappliedCredit', () => billingServiceV2.remindOwnersOfUnappliedCredit());
+
       await step('syncRentDueDatesFromBills', () => billingServiceV2.syncRentDueDatesFromBills());
 
       await step('remindOwnersOfUnpublishedBills', () => billingServiceV2.remindOwnersOfUnpublishedBills());
