@@ -443,6 +443,15 @@ const publishBill = async (req, res, next) => {
     bill.status       = BILL_STATUS_FROM_RECORD[rentRecord.status] || 'PENDING';
     await bill.save();
 
+    // Use any advance/overpaid credit from other months on this newly published bill right away
+    // (otherwise it only happens at the next payment or the next daily cron).
+    await paymentServiceV2.applyAdvanceBalance(bill.tenantId._id || bill.tenantId, null)
+      .catch(err => logger.error(`[BILL PUBLISH] Auto-apply advance failed: ${err.message}`));
+
+    // Re-read so the email and response reflect any credit that was just applied.
+    const finalRecord = (await MonthlyRentRecord.findById(rentRecord._id)) || rentRecord;
+    const finalBill = (await MonthlyBill.findById(bill._id)) || bill;
+
     // Push notification to tenant
     notificationService.sendPushNotification({
       userId    : bill.userId._id || bill.userId,
@@ -457,7 +466,7 @@ const publishBill = async (req, res, next) => {
       emailService.sendBillGeneratedEmail({
         user: bill.userId,
         role: 'tenant',
-        rentRecord: rentRecord,
+        rentRecord: finalRecord,
         property: bill.tenantId.propertyId,
         room: bill.tenantId.roomId,
         tenantUser: bill.userId
@@ -466,7 +475,7 @@ const publishBill = async (req, res, next) => {
 
     logger.info(`[MONTHLY BILL] Published bill ${bill._id} for tenant ${bill.tenantId._id} month=${bill.month} total=₹${bill.totalAmount}`);
 
-    res.json({ success: true, message: 'Bill published successfully', bill, rentRecord });
+    res.json({ success: true, message: 'Bill published successfully', bill: finalBill, rentRecord: finalRecord });
   } catch (err) {
     next(err);
   }
@@ -617,6 +626,8 @@ const bulkPublishBills = async (req, res, next) => {
       bill.publishedAt = new Date();
       bill.status = BILL_STATUS_FROM_RECORD[rentRecord.status] || 'PENDING';
       await bill.save();
+      await paymentServiceV2.applyAdvanceBalance(bill.tenantId._id || bill.tenantId, null)
+        .catch(err => logger.error(`[BILL PUBLISH] Auto-apply advance failed: ${err.message}`));
       notificationService.sendPushNotification({
         userId: bill.userId._id || bill.userId,
         i18nKey: 'bill.generated.title',

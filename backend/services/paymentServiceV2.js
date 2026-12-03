@@ -939,6 +939,10 @@ const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
   const records = await MonthlyRentRecord.find({ tenantId }).sort({ month: 1 });
   if (records.length <= 1) return;
 
+  // Records whose totals change here; their invoices (MonthlyBill) are re-synced at the end so
+  // an invoice never stays PENDING/OVERDUE after its rent record has been covered.
+  const touched = new Set();
+
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (rec.advanceBalance <= 0) continue;
@@ -948,7 +952,10 @@ const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
       if (i === j) continue; // Don't apply to itself
 
       const nextRec = records[j];
-      const remaining = nextRec.totalRent - nextRec.totalPaid;
+      // A fully waived bill owes nothing: applying credit to it would just make the credit vanish.
+      if (nextRec.status === 'waived') continue;
+      // Amount actually still owed, net of any waiver (matches the model's remainingAmount).
+      const remaining = nextRec.totalRent - (nextRec.waivedAmount || 0) - nextRec.totalPaid;
       if (remaining <= 0) continue;
 
       const applyAmount = Math.min(rec.advanceBalance, remaining);
@@ -997,7 +1004,17 @@ const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
       rec.totalPaid -= applyAmount;
       await rec.save();
 
+      touched.add(String(nextRec._id));
+      touched.add(String(rec._id));
+
       if (rec.advanceBalance <= 0) break;
+    }
+  }
+
+  if (touched.size > 0) {
+    const { syncRentRecordToBill } = require('../controllers/monthlyBillController');
+    for (const id of touched) {
+      await syncRentRecordToBill(id).catch(err => logger.error(`[BILL SYNC] ${err.message}`));
     }
   }
 };
