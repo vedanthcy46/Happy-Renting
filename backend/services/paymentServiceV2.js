@@ -925,17 +925,7 @@ const reverseTransaction = async (transactionId, reason, caller) => {
 // UTILITY: Chronologically distribute advance balances to subsequent outstanding rent records
 // ─────────────────────────────────────────────────────────────────────────
 
-const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
-  if (process.env.LEDGER_V3_ENABLED === 'true') {
-    const { enqueueRebuild } = require('./ledgerQueueService');
-    await enqueueRebuild({
-      tenantId,
-      triggerSource: 'transaction_created',
-      priority: 'normal'
-    });
-    return;
-  }
-
+const applyAdvanceBalanceLocked = async (tenantId, sourceTransactionId) => {
   const records = await MonthlyRentRecord.find({ tenantId }).sort({ month: 1 });
   if (records.length <= 1) return;
 
@@ -1017,6 +1007,79 @@ const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
       await syncRentRecordToBill(id).catch(err => logger.error(`[BILL SYNC] ${err.message}`));
     }
   }
+};
+
+// Per-tenant lock. The server and the worker/cron are separate processes, so an in-memory mutex
+// is not enough: two overlapping runs could each read the same credit and apply it twice.
+const ADVANCE_LOCK_MS = 60 * 1000;
+const ADVANCE_LOCK_RETRIES = 12;
+const ADVANCE_LOCK_RETRY_DELAY_MS = 500;
+
+const acquireAdvanceLock = async (tenantId) => {
+  const now = new Date();
+  const res = await Tenant.updateOne(
+    {
+      _id: tenantId,
+      $or: [
+        { advanceLockedUntil: null },
+        { advanceLockedUntil: { $exists: false } },
+        { advanceLockedUntil: { $lt: now } },
+      ],
+    },
+    { $set: { advanceLockedUntil: new Date(now.getTime() + ADVANCE_LOCK_MS) } },
+    { timestamps: false }
+  );
+  return res.modifiedCount === 1;
+};
+
+const releaseAdvanceLock = (tenantId) =>
+  Tenant.updateOne({ _id: tenantId }, { $set: { advanceLockedUntil: null } }, { timestamps: false })
+    .catch(err => logger.error(`[ADVANCE LOCK] Failed to release lock for tenant=${tenantId}: ${err.message}`));
+
+/**
+ * applyAdvanceBalance(tenantId, sourceTransactionId)
+ * Serialised per tenant. If another run holds the lock we wait briefly, then give up; the daily
+ * cron (and the next payment/publish) re-runs it, so no credit is lost, only delayed.
+ */
+const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
+  if (process.env.LEDGER_V3_ENABLED === 'true') {
+    const { enqueueRebuild } = require('./ledgerQueueService');
+    await enqueueRebuild({
+      tenantId,
+      triggerSource: 'transaction_created',
+      priority: 'normal'
+    });
+    return;
+  }
+
+  let locked = false;
+  for (let attempt = 0; attempt < ADVANCE_LOCK_RETRIES && !locked; attempt++) {
+    locked = await acquireAdvanceLock(tenantId);
+    if (!locked) await new Promise(r => setTimeout(r, ADVANCE_LOCK_RETRY_DELAY_MS));
+  }
+  if (!locked) {
+    logger.warn(`[ADVANCE LOCK] Could not lock tenant=${tenantId}; skipping this run (the daily cron will retry).`);
+    return;
+  }
+
+  try {
+    await applyAdvanceBalanceLocked(tenantId, sourceTransactionId);
+  } finally {
+    await releaseAdvanceLock(tenantId);
+  }
+};
+
+/**
+ * getUnappliedRentCredit(tenantId)
+ * Overpaid rent credit still sitting on a tenant's rent records (not used by any other bill).
+ * For a vacated tenant this is money owed back, which the deposit refund does not include.
+ * @returns {Promise<{amount: number, months: {month: string, amount: number}[]}>}
+ */
+const getUnappliedRentCredit = async (tenantId) => {
+  const records = await MonthlyRentRecord.find({ tenantId, advanceBalance: { $gt: 0 } })
+    .select('month advanceBalance').sort({ month: 1 }).lean();
+  const months = records.map(r => ({ month: r.month, amount: r.advanceBalance }));
+  return { amount: months.reduce((s, m) => s + m.amount, 0), months };
 };
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1361,6 +1424,7 @@ module.exports = {
   reverseTransaction,
   calculateStatus,
   applyAdvanceBalance,
+  getUnappliedRentCredit,
   verifyTransaction,
   rejectTransaction,
   waiveCharge,
