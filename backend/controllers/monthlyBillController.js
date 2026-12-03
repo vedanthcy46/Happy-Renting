@@ -50,6 +50,11 @@ const syncBillToRentRecord = async (bill) => {
     // remainingAmount is recalculated in MonthlyRentRecord pre-save hook
     await record.save();
     logger.info(`[MONTHLY BILL] Synced bill ${bill._id} totalAmount ₹${newTotal} → rentRecord ${record._id}`);
+
+    // A lower total (e.g. an item waived) can leave the tenant overpaid; move that credit onto
+    // other unpaid bills straight away instead of waiting for the next payment or cron.
+    await paymentServiceV2.applyAdvanceBalance(record.tenantId, null)
+      .catch(err => logger.error(`[MONTHLY BILL] Auto-apply advance failed: ${err.message}`));
   } catch (err) {
     logger.error(`[MONTHLY BILL] Failed to sync bill to rent record: ${err.message}`);
   }
