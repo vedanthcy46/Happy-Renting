@@ -121,6 +121,83 @@ const DailyCronCard = () => {
 };
 
 
+// ── Admin: apply floating overpaid credit to unpaid bills ──
+// Always available: the backend run is idempotent and serialised per tenant, so unlike the daily
+// cron it has no once-per-day limit.
+const AdvanceCreditCard = () => {
+  const toast = useToast();
+  const [summary, setSummary] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [running, setRunning] = useState(false);
+
+  const loadSummary = useCallback(async () => {
+    try {
+      const res = await api.get('/system/advance-credit-status');
+      setSummary(res.data);
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load overpaid credit');
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => { loadSummary(); }, [loadSummary]);
+
+  const handleRun = async () => {
+    setRunning(true);
+    try {
+      // Can touch many tenants; allow longer than the default 5s request timeout.
+      const res = await api.post('/system/apply-advance-credit', {}, { timeout: 120000 });
+      const r = res.data;
+      if (r.tenantsProcessed === 0) {
+        toast.info('No overpaid credit is waiting.');
+      } else if (r.applied > 0) {
+        toast.success(`Applied \u20B9${r.applied.toLocaleString('en-IN')} of overpaid credit.` +
+          (r.creditAfter > 0 ? ` \u20B9${r.creditAfter.toLocaleString('en-IN')} still unused (no unpaid bill yet).` : ''));
+      } else {
+        toast.info(`Nothing to apply: \u20B9${r.creditAfter.toLocaleString('en-IN')} of credit has no unpaid bill to go to yet.`);
+      }
+      if (r.failed > 0) toast.error(`${r.failed} tenant(s) failed. Check the server logs.`);
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to apply overpaid credit');
+    } finally {
+      await loadSummary();
+      setRunning(false);
+    }
+  };
+
+  return (
+    <div className="card p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="min-w-0">
+        <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+          <IndianRupee className="w-4 h-4 text-brand-400" />
+          Overpaid Credit
+        </h2>
+        <p className="text-slate-400 text-sm mt-1">
+          Moves overpaid (floating) rent onto the tenant's unpaid bills. It also runs automatically after payments,
+          bill publishing and the daily cron; use this if credit looks stuck. Safe to run any time.
+        </p>
+        {!loading && summary && (
+          <p className="text-xs mt-2 text-slate-500" data-testid="advance-credit-status">
+            {summary.creditTotal > 0
+              ? <span className="text-warning">{`\u20B9${summary.creditTotal.toLocaleString('en-IN')} floating across ${summary.tenantCount} tenant(s).`}</span>
+              : 'No floating credit right now.'}
+          </p>
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn-primary flex items-center gap-2 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+        onClick={handleRun}
+        disabled={running}
+      >
+        <RefreshCw className={`w-4 h-4 ${running ? 'animate-spin' : ''}`} />
+        {running ? 'Applying\u2026' : 'Apply Overpaid Credit Now'}
+      </button>
+    </div>
+  );
+};
+
 const StatCard = ({ label, value, sub, icon, color, trend }) => (
   <div className="stat-card animate-fade-in">
     <div className="flex items-center justify-between mb-3">
@@ -238,6 +315,7 @@ const DashboardPage = () => {
         </div>
 
         <DailyCronCard />
+        <AdvanceCreditCard />
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           <StatCard label="Total Owners" value={stats?.totalOwners} icon={<Shield className="w-5 h-5" />} color="bg-brand-600" />

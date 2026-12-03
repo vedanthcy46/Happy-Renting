@@ -166,6 +166,30 @@ router.post('/trigger-daily-cron', (req, res, next) => {
   });
 });
 
+// ── Overpaid / floating credit ──────────────────────────────────────────────
+// Unlike the daily cron this has no once-per-day limit: it is idempotent and serialised per tenant,
+// so the admin can run it whenever credit seems stuck.
+const paymentServiceV2 = require('../services/paymentServiceV2');
+
+// GET /api/system/advance-credit-status
+router.get('/advance-credit-status', authenticate, authorize('superadmin'), async (req, res, next) => {
+  try {
+    res.status(200).json({ success: true, ...(await paymentServiceV2.getAdvanceCreditSummary()) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/system/apply-advance-credit
+router.post('/apply-advance-credit', authenticate, authorize('superadmin'), async (req, res, next) => {
+  try {
+    const result = await paymentServiceV2.applyAdvanceCreditForAll();
+    res.status(200).json({ success: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ── Notification Bell Routes ────────────────────────────────────────────────
 
 const Notification = require('../models/Notification');

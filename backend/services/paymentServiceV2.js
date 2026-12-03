@@ -571,6 +571,10 @@ const updateMonthlyRentRecord = async (rentRecordId, updateData, caller) => {
 
   await rentRecord.save();
 
+  // Changing the total/status can leave the tenant overpaid; redistribute any floating credit.
+  await applyAdvanceBalance(rentRecord.tenantId, null)
+    .catch(err => logger.error(`[RENT RECORD] Auto-apply advance failed: ${err.message}`));
+
   logger.info(`[RENT RECORD] Updated rentRecordId=${rentRecordId} by ${caller.id}`);
 
   if (caller.role === 'owner') {
@@ -1075,6 +1079,50 @@ const applyAdvanceBalance = async (tenantId, sourceTransactionId) => {
  * For a vacated tenant this is money owed back, which the deposit refund does not include.
  * @returns {Promise<{amount: number, months: {month: string, amount: number}[]}>}
  */
+const floatingCreditSummary = async () => {
+  const [row] = await MonthlyRentRecord.aggregate([
+    { $match: { advanceBalance: { $gt: 0 } } },
+    { $group: { _id: null, total: { $sum: '$advanceBalance' }, tenants: { $addToSet: '$tenantId' } } },
+  ]);
+  return { total: row ? row.total : 0, tenants: row ? row.tenants : [] };
+};
+
+/**
+ * getAdvanceCreditSummary() — how much overpaid credit is currently floating, and for how many tenants.
+ */
+const getAdvanceCreditSummary = async () => {
+  const s = await floatingCreditSummary();
+  return { creditTotal: s.total, tenantCount: s.tenants.length };
+};
+
+/**
+ * applyAdvanceCreditForAll()
+ * Runs the credit transfer for every tenant that has floating credit. Idempotent and serialised per
+ * tenant, so an admin can trigger it as often as they like. Credit that remains afterwards has no
+ * unpaid bill to go to yet.
+ */
+const applyAdvanceCreditForAll = async () => {
+  const before = await floatingCreditSummary();
+  let failed = 0;
+  for (const tenantId of before.tenants) {
+    try {
+      await applyAdvanceBalance(tenantId, null);
+    } catch (err) {
+      failed++;
+      logger.error(`[ADVANCE CREDIT] Failed for tenant=${tenantId}: ${err.message}`);
+    }
+  }
+  const after = await floatingCreditSummary();
+  return {
+    tenantsProcessed: before.tenants.length,
+    failed,
+    creditBefore: before.total,
+    creditAfter: after.total,
+    applied: Math.max(0, before.total - after.total),
+    tenantsStillWithCredit: after.tenants.length,
+  };
+};
+
 const getUnappliedRentCredit = async (tenantId) => {
   const records = await MonthlyRentRecord.find({ tenantId, advanceBalance: { $gt: 0 } })
     .select('month advanceBalance').sort({ month: 1 }).lean();
@@ -1359,6 +1407,10 @@ const waiveCharge = async (rentRecordId, params, caller) => {
 
   await rentRecord.save(); // pre-save hook recalculates remainingAmount and status
 
+  // A partial waiver can leave already-paid money floating; apply it to other unpaid bills.
+  await applyAdvanceBalance(rentRecord.tenantId, null)
+    .catch(err => logger.error(`[WAIVER] Auto-apply advance failed: ${err.message}`));
+
   // Sync waiver status back to the MonthlyBill invoice layer
   const { syncRentRecordToBill } = require('../controllers/monthlyBillController');
   await syncRentRecordToBill(rentRecordId).catch(err => logger.error(`[BILL SYNC] ${err.message}`));
@@ -1425,6 +1477,8 @@ module.exports = {
   calculateStatus,
   applyAdvanceBalance,
   getUnappliedRentCredit,
+  getAdvanceCreditSummary,
+  applyAdvanceCreditForAll,
   verifyTransaction,
   rejectTransaction,
   waiveCharge,
